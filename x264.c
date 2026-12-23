@@ -1021,7 +1021,13 @@ typedef enum
     OPT_DTS_COMPRESSION,
     OPT_OUTPUT_CSP,
     OPT_INPUT_RANGE,
-    OPT_RANGE
+    OPT_RANGE,
+    OPT_DUMP_YUV,
+    OPT_STATS,
+    OPT_ZONES,
+    OPT_OPENCL_CLBIN,
+    OPT_CQM,
+    OPT_CQMFILE
 } OptionsOPT;
 
 static char short_options[] = "8A:B:b:f:hI:i:m:o:p:q:r:t:Vvw";
@@ -1071,7 +1077,7 @@ static struct option long_options[] =
     { "asm",         required_argument, NULL, 0 },
     { "no-asm",            no_argument, NULL, 0 },
     { "opencl",            no_argument, NULL, 1 },
-    { "opencl-clbin",required_argument, NULL, 0 },
+    { "opencl-clbin",required_argument, NULL, OPT_OPENCL_CLBIN },
     { "opencl-device",required_argument, NULL, 0 },
     { "sar",         required_argument, NULL, 0 },
     { "fps",         required_argument, NULL, OPT_FPS },
@@ -1120,13 +1126,13 @@ static struct option long_options[] =
     { "pbratio",     required_argument, NULL, 0 },
     { "chroma-qp-offset", required_argument, NULL, 0 },
     { "pass",        required_argument, NULL, 'p' },
-    { "stats",       required_argument, NULL, 0 },
+    { "stats",       required_argument, NULL, OPT_STATS },
     { "qcomp",       required_argument, NULL, 0 },
     { "mbtree",            no_argument, NULL, 0 },
     { "no-mbtree",         no_argument, NULL, 0 },
     { "qblur",       required_argument, NULL, 0 },
     { "cplxblur",    required_argument, NULL, 0 },
-    { "zones",       required_argument, NULL, 0 },
+    { "zones",       required_argument, NULL, OPT_ZONES },
     { "qpfile",      required_argument, NULL, OPT_QPFILE },
     { "threads",     required_argument, NULL, 0 },
     { "lookahead-threads", required_argument, NULL, 0 },
@@ -1147,12 +1153,12 @@ static struct option long_options[] =
     { "verbose",           no_argument, NULL, 'v' },
     { "log-level",   required_argument, NULL, OPT_LOG_LEVEL },
     { "no-progress",       no_argument, NULL, OPT_NOPROGRESS },
-    { "dump-yuv",    required_argument, NULL, 0 },
+    { "dump-yuv",    required_argument, NULL, OPT_DUMP_YUV },
     { "sps-id",      required_argument, NULL, 0 },
     { "aud",               no_argument, NULL, 0 },
     { "nr",          required_argument, NULL, 0 },
-    { "cqm",         required_argument, NULL, 0 },
-    { "cqmfile",     required_argument, NULL, 0 },
+    { "cqm",         required_argument, NULL, OPT_CQM },
+    { "cqmfile",     required_argument, NULL, OPT_CQMFILE },
     { "cqm4",        required_argument, NULL, 0 },
     { "cqm4i",       required_argument, NULL, 0 },
     { "cqm4iy",      required_argument, NULL, 0 },
@@ -1460,6 +1466,8 @@ static int parse( int argc, char **argv, x264_param_t *param, cli_opt_t *opt )
             break;
         }
 
+        /* Like x264_param_parse, skip an optional leading '=' in option values. */
+        char *value = optarg && *optarg == '=' ? optarg + 1 : optarg;
         switch( c )
         {
             case 'h':
@@ -1488,6 +1496,26 @@ static int parse( int argc, char **argv, x264_param_t *param, cli_opt_t *opt )
                 break;
             case OPT_DEMUXER:
                 FAIL_IF_ERROR( parse_enum_name( optarg, x264_demuxer_names, &demuxer ), "Unknown demuxer `%s'\n", optarg );
+                break;
+            /* argv outlives the encoder, including any repeated string options. */
+            case OPT_DUMP_YUV:
+                param->psz_dump_yuv = value;
+                break;
+            case OPT_STATS:
+                param->rc.psz_stat_in = param->rc.psz_stat_out = value;
+                break;
+            case OPT_ZONES:
+                param->rc.psz_zones = value;
+                break;
+            case OPT_OPENCL_CLBIN:
+                param->psz_clbin_file = value;
+                break;
+            case OPT_CQM:
+                if( strstr( value, "flat" ) || strstr( value, "jvt" ) )
+                    goto generic_option;
+                /* fall through */
+            case OPT_CQMFILE:
+                param->psz_cqm_file = value;
                 break;
             case OPT_INDEX:
                 input_opt.index_file = optarg;
