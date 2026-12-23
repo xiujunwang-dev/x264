@@ -1,0 +1,88 @@
+name: x264 CI
+
+on:
+  pull_request:
+  push:
+    branches: [master, stable]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x264-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.runner }} / ${{ matrix.variant }}
+    timeout-minutes: 30
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        variant: [native]
+        include:
+          - runner: ubuntu-24.04
+            variant: 8-bit
+          - runner: ubuntu-24.04
+            variant: 10-bit
+          - runner: ubuntu-24.04
+            variant: asan
+          - runner: ubuntu-24.04
+            variant: media
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check PR whitespace
+        if: github.event_name == 'pull_request' && matrix.variant == 'media'
+        run: git diff --check "${{ github.event.pull_request.base.sha }}" HEAD
+
+      - name: Install build and decoder tools
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg nasm pkg-config
+          else
+            export HOMEBREW_NO_AUTO_UPDATE=1
+            command -v ffmpeg || brew install ffmpeg
+            if [[ $RUNNER_ARCH == X64 ]]; then
+              brew list --versions nasm || brew install nasm
+            fi
+          fi
+          ffmpeg -version
+          ffprobe -version
+
+      - name: Build media libraries
+        if: matrix.variant == 'media'
+        run: bash tools/ci_media.sh "$RUNNER_TEMP/media"
+
+      - name: Build and test
+        run: bash tools/ci_test.sh "${{ matrix.variant }}" 2>&1 | tee test.log
+
+      - name: Save failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ matrix.runner }}-${{ matrix.variant }}
+          path: |
+            build/config.log
+            build/config.h
+            test.log
+          retention-days: 7
+
+  status:
+    name: x264 tests
+    if: always()
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every matrix job to pass
+        run: test "${{ needs.test.result }}" = success
