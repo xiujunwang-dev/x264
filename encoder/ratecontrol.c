@@ -1215,6 +1215,23 @@ fail:
     return -1;
 }
 
+static void free_parsed_zone_param( x264_param_t *param, x264_param_t *base )
+{
+    if( param->psz_cqm_file != base->psz_cqm_file )
+        free( param->psz_cqm_file );
+    if( param->psz_dump_yuv != base->psz_dump_yuv )
+        free( param->psz_dump_yuv );
+    if( param->rc.psz_stat_in != base->rc.psz_stat_in )
+        free( param->rc.psz_stat_in );
+    if( param->rc.psz_stat_out != base->rc.psz_stat_out )
+        free( param->rc.psz_stat_out );
+    if( param->rc.psz_zones != base->rc.psz_zones )
+        free( param->rc.psz_zones );
+    if( param->psz_clbin_file != base->psz_clbin_file )
+        free( param->psz_clbin_file );
+    x264_free( param );
+}
+
 static int parse_zone( x264_t *h, x264_zone_t *z, char *p )
 {
     int len = 0;
@@ -1278,6 +1295,12 @@ static int parse_zones( x264_t *h )
             p[i_tok] = 0;
             if( parse_zone( h, &h->param.rc.zones[i], p ) )
             {
+                for( int j = 0; j <= i; j++ )
+                    if( h->param.rc.zones[j].param )
+                        free_parsed_zone_param( h->param.rc.zones[j].param, &h->param );
+                x264_free( rc->parsed_zones );
+                rc->parsed_zones = NULL;
+                h->param.rc.zones = NULL;
                 x264_free( psz_zones );
                 return -1;
             }
@@ -1393,11 +1416,16 @@ void x264_ratecontrol_delete( x264_t *h )
     if( rc->zones )
     {
         x264_free( rc->zones[0].param );
-        for( int i = 1; i < rc->i_zones; i++ )
-            if( rc->zones[i].param != rc->zones[0].param && rc->zones[i].param->param_free )
-                rc->zones[i].param->param_free( rc->zones[i].param );
+        if( !rc->parsed_zones )
+            for( int i = 1; i < rc->i_zones; i++ )
+                if( rc->zones[i].param != rc->zones[0].param && rc->zones[i].param->param_free )
+                    rc->zones[i].param->param_free( rc->zones[i].param );
         x264_free( rc->zones );
     }
+    if( rc->parsed_zones )
+        for( int i = 0; i < h->param.rc.i_zones; i++ )
+            if( rc->parsed_zones[i].param )
+                free_parsed_zone_param( rc->parsed_zones[i].param, &h->param );
     x264_free( rc->parsed_zones );
     x264_free( rc );
 }
