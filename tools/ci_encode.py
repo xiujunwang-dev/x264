@@ -71,8 +71,9 @@ def test_depth(build, depth, media, dump):
                '-framerate', '24', '-i', source, '-strict', '-1', 'input.y4m')
         encode('crf', '--preset', 'slow', '--tune', 'film', '--crf', '21',
                '--bframes', '3', '--keyint', '24', inputs=['input.y4m'], ext='mkv')
-        encode('low-latency', '--preset', 'veryfast', '--tune', 'zerolatency',
-               '--sliced-threads', '--no-cabac', '--no-8x8dct', '--crf', '24', threads=3)
+        for transform in ('--no-8x8dct', '--8x8dct'):
+            encode('low-latency-' + transform[2:], '--preset', 'veryfast', '--tune', 'zerolatency',
+                   '--sliced-threads', '--no-cabac', transform, '--crf', '24', threads=3)
         encode('vbv', '--bitrate', '240', '--vbv-maxrate', '300', '--vbv-bufsize', '300',
                '--nal-hrd', 'vbr', '--aud')
         abr = ['--preset', 'medium', '--bitrate', '240']
