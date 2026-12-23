@@ -15,6 +15,9 @@ case "$variant" in
     native) ;;
     8-bit|10-bit) depth=${variant%-bit} ;;
     asan)
+        # This CLI predates x264_param_cleanup and retains filename options.
+        # Keep leak detection enabled; check reconstruction in the other jobs.
+        tests+=(--no-dump)
         export CC=clang
         flags+=(--disable-asm --disable-opencl --enable-debug
                 --extra-cflags='-O1 -fsanitize=address' --extra-ldflags=-fsanitize=address)

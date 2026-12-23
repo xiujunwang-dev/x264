@@ -38,7 +38,7 @@ def verify(stream, fmt, recon=None, width=WIDTH, height=HEIGHT, frames=FRAMES):
     return decoded
 
 
-def test_depth(build, depth, media):
+def test_depth(build, depth, media, dump):
     for chroma in ('420', '422', '444'):
         fmt = f'yuv{chroma}p' + ('10le' if depth == 10 else '')
         source = Path(fmt + '.yuv')
@@ -49,13 +49,15 @@ def test_depth(build, depth, media):
         base = [build / 'x264', '--no-progress', '--log-level', 'warning',
                 '--output-depth', str(depth), '--output-csp', 'i' + chroma]
 
-        def encode(name, *options, threads=2, ext='h264', inputs=raw, lossless=False):
+        def encode(name, *options, threads=2, ext='h264', inputs=raw,
+                   lossless=False, dimensions=()):
             print(f'{fmt}: {name}', flush=True)
             stream = Path(name + '.' + ext)
-            recon = Path(name + '.yuv')
-            run(*base, '--threads', str(threads), *options, '--dump-yuv', recon,
+            recon = Path(name + '.yuv') if dump else None
+            dump_args = ['--dump-yuv', recon] if recon else []
+            run(*base, '--threads', str(threads), *options, *dump_args,
                 '-o', stream, *inputs)
-            decoded = verify(stream, fmt, recon)
+            decoded = verify(stream, fmt, recon, *dimensions)
             if lossless and decoded.read_bytes() != source.read_bytes():
                 raise ValueError(f'{fmt}: lossless round trip changed pixels')
             return stream
@@ -73,7 +75,7 @@ def test_depth(build, depth, media):
                '--sliced-threads', '--no-cabac', '--no-8x8dct', '--crf', '24', threads=3)
         encode('vbv', '--bitrate', '240', '--vbv-maxrate', '300', '--vbv-bufsize', '300',
                '--nal-hrd', 'vbr', '--aud')
-        abr = ['--preset', 'medium', '--bitrate', '240', '--stats', f'{depth}.stats']
+        abr = ['--preset', 'medium', '--bitrate', '240']
         run(*base, '--threads', '2', *abr, '--pass', '1', '-o', os.devnull, *raw)
         encode('two-pass', *abr, '--pass', '2')
         opts = ['--cpu-independent', '--crf', '23']
@@ -92,10 +94,9 @@ def test_depth(build, depth, media):
             print('720p input, cropped frame edges and open GOP', flush=True)
             ffmpeg('-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30',
                    '-frames:v', '24', 'hd.y4m')
-            run(*base, '--preset', 'veryfast', '--threads', '4', '--keyint', '10',
-                '--open-gop', '--vf', 'crop:2,2,2,2', '--dump-yuv', 'hd.yuv',
-                '-o', 'hd.h264', 'hd.y4m')
-            verify('hd.h264', fmt, Path('hd.yuv'), 1276, 716, 24)
+            encode('hd', '--preset', 'veryfast', '--keyint', '10', '--open-gop',
+                   '--vf', 'crop:2,2,2,2', threads=4, inputs=['hd.y4m'],
+                   dimensions=(1276, 716, 24))
 
 
 def main():
@@ -103,12 +104,13 @@ def main():
     parser.add_argument('build', type=Path, help='directory containing x264 and example')
     parser.add_argument('--depth', choices=['8', '10', 'all'], default='all')
     parser.add_argument('--media', action='store_true', help='require lavf input and MP4 output')
+    parser.add_argument('--no-dump', action='store_true', help='decode without --dump-yuv comparison')
     args = parser.parse_args()
     build = args.build.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
         for depth in ([8, 10] if args.depth == 'all' else [int(args.depth)]):
-            test_depth(build, depth, args.media)
+            test_depth(build, depth, args.media, not args.no_dump)
 
 
 if __name__ == '__main__':
