@@ -1127,13 +1127,22 @@ static int check_dct( int cpu_ref, int cpu_new )
 #define TEST_INTERLEAVE( name, t1, t2, dct, size ) \
     if( zigzag_asm[interlace].name != zigzag_ref[interlace].name ) \
     { \
-        for( int j = 0; j < 100; j++ ) \
+        for( int j = 0; j < 100 + 8; j++ ) \
         { \
             set_func_name( "zigzag_"#name"_%s", interlace?"field":"frame" ); \
             used_asm = 1; \
-            memcpy(dct, buf1, size*sizeof(dctcoef)); \
-            for( int i = 0; i < size; i++ ) \
-                dct[i] = rand()&0x1F ? 0 : dct[i]; \
+            if( j < 8 ) \
+            { \
+                /* A single unit coefficient must set the corresponding nonzero flag. */ \
+                memset( dct, 0, size*sizeof(dctcoef) ); \
+                dct[j&3] = j < 4 ? 1 : -1; \
+            } \
+            else \
+            { \
+                memcpy( dct, buf1, size*sizeof(dctcoef) ); \
+                for( int i = 0; i < size; i++ ) \
+                    dct[i] = rand()&0x1F ? 0 : dct[i]; \
+            } \
             memcpy(buf3, buf4, 10); \
             call_c( zigzag_c[interlace].name, t1, dct, buf3 ); \
             call_a( zigzag_asm[interlace].name, t2, dct, buf4 ); \
