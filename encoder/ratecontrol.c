@@ -1397,8 +1397,8 @@ void x264_ratecontrol_delete( x264_t *h )
             if( rc->zones[i].param != rc->zones[0].param && rc->zones[i].param->param_free )
                 rc->zones[i].param->param_free( rc->zones[i].param );
         x264_free( rc->zones );
-        x264_free( rc->parsed_zones );
     }
+    x264_free( rc->parsed_zones );
     x264_free( rc );
 }
 
