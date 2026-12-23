@@ -38,7 +38,7 @@ def verify(stream, fmt, recon=None, width=WIDTH, height=HEIGHT, frames=FRAMES):
     return decoded
 
 
-def test_depth(build, depth, media, dump):
+def test_depth(build, depth, media):
     for chroma in ('420', '422', '444'):
         fmt = f'yuv{chroma}p' + ('10le' if depth == 10 else '')
         source = Path(fmt + '.yuv')
@@ -53,9 +53,8 @@ def test_depth(build, depth, media, dump):
                    lossless=False, dimensions=()):
             print(f'{fmt}: {name}', flush=True)
             stream = Path(name + '.' + ext)
-            recon = Path(name + '.yuv') if dump else None
-            dump_args = ['--dump-yuv', recon] if recon else []
-            run(*base, '--threads', str(threads), *options, *dump_args,
+            recon = Path(name + '.yuv')
+            run(*base, '--threads', str(threads), *options, '--dump-yuv', recon,
                 '-o', stream, *inputs)
             decoded = verify(stream, fmt, recon, *dimensions)
             if lossless and decoded.read_bytes() != source.read_bytes():
@@ -76,8 +75,15 @@ def test_depth(build, depth, media, dump):
                    '--sliced-threads', '--no-cabac', transform, '--crf', '24', threads=3)
         encode('vbv', '--bitrate', '240', '--vbv-maxrate', '300', '--vbv-bufsize', '300',
                '--nal-hrd', 'vbr', '--aud')
-        abr = ['--preset', 'medium', '--bitrate', '240']
+        # Repeated filenames must use the last value without retaining earlier copies.
+        Path('matrix.cfg').write_text('INTRA4X4_LUMA = 0\n')
+        encode('zones', '--zones', '0,11,q=20/12,23,b=0.8', '--opencl-clbin', 'cache.bin',
+               '--cqm', 'unused.cfg', '--cqmfile=matrix.cfg', '--dump-yuv=unused.yuv')
+        stats = Path(f'pass-{depth}.log')
+        abr = ['--preset', 'medium', '--bitrate', '240', '--stats', 'unused.log', f'--stats={stats}']
         run(*base, '--threads', '2', *abr, '--pass', '1', '-o', os.devnull, *raw)
+        if not stats.stat().st_size or Path('unused.log').exists() or Path('unused.yuv').exists():
+            raise ValueError('incorrect output path for repeated --stats or --dump-yuv')
         encode('two-pass', *abr, '--pass', '2')
         opts = ['--cpu-independent', '--crf', '23']
         native = encode('native', *opts, threads=1)
@@ -105,13 +111,17 @@ def main():
     parser.add_argument('build', type=Path, help='directory containing x264 and example')
     parser.add_argument('--depth', choices=['8', '10', 'all'], default='all')
     parser.add_argument('--media', action='store_true', help='require lavf input and MP4 output')
-    parser.add_argument('--no-dump', action='store_true', help='decode without --dump-yuv comparison')
     args = parser.parse_args()
     build = args.build.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         os.chdir(tmp)
+        # A parse error must still return the CLI's normal exit status, not a sanitizer failure.
+        invalid = subprocess.run([build / 'x264', '--dump-yuv=discard.yuv', '--stats', 'discard.log',
+                                  '--cqm', 'jvt', '--crf', 'invalid'], stderr=subprocess.PIPE)
+        if invalid.returncode != 255 or b'invalid argument: crf' not in invalid.stderr:
+            raise RuntimeError(f'unexpected option failure ({invalid.returncode}): {invalid.stderr!r}')
         for depth in ([8, 10] if args.depth == 'all' else [int(args.depth)]):
-            test_depth(build, depth, args.media, not args.no_dump)
+            test_depth(build, depth, args.media)
 
 
 if __name__ == '__main__':

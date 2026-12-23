@@ -167,6 +167,7 @@ struct x264_ratecontrol_t
 
     int i_zones;
     x264_zone_t *zones;
+    x264_zone_t *parsed_zones; /* Only string-defined zones are owned here. */
     x264_zone_t *prev_zone;
 
     /* hrd stuff */
@@ -1268,7 +1269,8 @@ static int parse_zones( x264_t *h )
         h->param.rc.i_zones = 1;
         for( p = psz_zones; *p; p++ )
             h->param.rc.i_zones += (*p == '/');
-        CHECKED_MALLOC( h->param.rc.zones, h->param.rc.i_zones * sizeof(x264_zone_t) );
+        CHECKED_MALLOC( rc->parsed_zones, h->param.rc.i_zones * sizeof(x264_zone_t) );
+        h->param.rc.zones = rc->parsed_zones;
         p = psz_zones;
         for( int i = 0; i < h->param.rc.i_zones; i++ )
         {
@@ -1395,6 +1397,7 @@ void x264_ratecontrol_delete( x264_t *h )
             if( rc->zones[i].param != rc->zones[0].param && rc->zones[i].param->param_free )
                 rc->zones[i].param->param_free( rc->zones[i].param );
         x264_free( rc->zones );
+        x264_free( rc->parsed_zones );
     }
     x264_free( rc );
 }
