@@ -45,27 +45,26 @@ jobs:
         if: github.event_name == 'pull_request' && matrix.variant == 'media'
         run: git diff --check "${{ github.event.pull_request.base.sha }}" HEAD
 
-      - name: Install build and decoder tools
+      - name: Install Ubuntu build and decoder tools
+        if: runner.os == 'Linux'
         run: |
-          if [[ $RUNNER_OS == Linux ]]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends ffmpeg nasm pkg-config
-          else
-            export HOMEBREW_NO_AUTO_UPDATE=1
-            command -v ffmpeg || brew install ffmpeg
-            if [[ $RUNNER_ARCH == X64 ]]; then
-              brew list --versions nasm || brew install nasm
-            fi
-          fi
-          ffmpeg -version
-          ffprobe -version
+          apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${apt_opts[@]}" update -qq
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends ffmpeg nasm pkg-config
 
-      - name: Build media libraries
-        if: matrix.variant == 'media'
-        run: bash tools/ci_media.sh "$RUNNER_TEMP/media"
+      - name: Build media dependencies
+        if: runner.os == 'macOS' || matrix.variant == 'media'
+        run: |
+          bash tools/ci_media.sh "$RUNNER_TEMP/media" 2>&1 | tee media.log
+          if [[ $RUNNER_OS == macOS ]]; then
+            echo "$RUNNER_TEMP/media/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Build and test
-        run: bash tools/ci_test.sh "${{ matrix.variant }}" 2>&1 | tee test.log
+        run: |
+          ffmpeg -version
+          ffprobe -version
+          bash tools/ci_test.sh "${{ matrix.variant }}" 2>&1 | tee test.log
 
       - name: Save failure diagnostics
         if: failure()
@@ -76,6 +75,7 @@ jobs:
             build/config.log
             build/config.h
             test.log
+            media.log
           retention-days: 7
 
   status:
