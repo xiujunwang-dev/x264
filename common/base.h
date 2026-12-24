@@ -272,7 +272,7 @@ char *x264_slurp_file( const char *filename );
 
 /* x264_param2string: return a (malloced) string containing most of
  * the encoding options */
-char *x264_param2string( x264_param_t *p, int b_res );
+char *x264_param2string( x264_param_t *p, int b_res, int frame_window );
 
 /****************************************************************************
  * Macros

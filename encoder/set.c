@@ -588,7 +588,7 @@ int x264_sei_version_write( x264_t *h, bs_t *s )
         0xdc, 0x45, 0xe9, 0xbd, 0xe6, 0xd9, 0x48, 0xb7,
         0x96, 0x2c, 0xd8, 0x20, 0xd9, 0x23, 0xee, 0xef
     };
-    char *opts = x264_param2string( &h->param, 0 );
+    char *opts = x264_param2string( &h->param, 0, h->b_fixed_window ? h->i_thread_frames : 0 );
     char *payload;
     int length;
 

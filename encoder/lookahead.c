@@ -132,7 +132,7 @@ int x264_lookahead_init( x264_t *h, int i_slicetype_length )
 {
     x264_lookahead_t *look;
     CHECKED_MALLOCZERO( look, sizeof(x264_lookahead_t) );
-    for( int i = 0; i < h->param.i_threads; i++ )
+    for( int i = 0; i < X264_THREAD_CONTEXTS(h); i++ )
         h->thread[i]->lookahead = look;
 
     look->i_last_keyframe = - h->param.i_keyint_max;
@@ -149,7 +149,7 @@ int x264_lookahead_init( x264_t *h, int i_slicetype_length )
     if( !h->param.i_sync_lookahead )
         return 0;
 
-    x264_t *look_h = h->thread[h->param.i_threads];
+    x264_t *look_h = h->thread[X264_THREAD_CONTEXTS(h)];
     *look_h = *h;
     if( x264_macroblock_cache_allocate( look_h ) )
         goto fail;
@@ -176,9 +176,9 @@ void x264_lookahead_delete( x264_t *h )
         x264_pthread_cond_broadcast( &h->lookahead->ifbuf.cv_fill );
         x264_pthread_mutex_unlock( &h->lookahead->ifbuf.mutex );
         x264_pthread_join( h->lookahead->thread_handle, NULL );
-        x264_macroblock_cache_free( h->thread[h->param.i_threads] );
-        x264_macroblock_thread_free( h->thread[h->param.i_threads], 1 );
-        x264_free( h->thread[h->param.i_threads] );
+        x264_macroblock_cache_free( h->thread[X264_THREAD_CONTEXTS(h)] );
+        x264_macroblock_thread_free( h->thread[X264_THREAD_CONTEXTS(h)], 1 );
+        x264_free( h->thread[X264_THREAD_CONTEXTS(h)] );
     }
     x264_sync_frame_list_delete( &h->lookahead->ifbuf );
     x264_sync_frame_list_delete( &h->lookahead->next );

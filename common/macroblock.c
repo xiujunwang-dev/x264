@@ -296,7 +296,7 @@ int x264_macroblock_cache_allocate( x264_t *h )
         if( h->param.analyse.i_weighted_pred == X264_WEIGHTP_FAKE )
         {
             // only need buffer for lookahead
-            if( !h->param.i_sync_lookahead || h == h->thread[h->param.i_threads] )
+            if( !h->param.i_sync_lookahead || h == h->thread[X264_THREAD_CONTEXTS(h)] )
             {
                 // Fake analysis only works on lowres
                 luma_plane_size = h->fdec->i_stride_lowres * (h->mb.i_mb_height*8+2*i_padv);
