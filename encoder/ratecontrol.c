@@ -156,6 +156,7 @@ struct x264_ratecontrol_t
     /* MBRC stuff */
     volatile float frame_size_estimated; /* Access to this variable must be atomic: double is
                                           * not atomic on all arches we care about */
+    float frame_checkpoints[X264_FRAME_WINDOW];
     double frame_size_maximum;  /* Maximum frame size due to MinCR */
     double frame_size_planned;
     double slice_size_planned;
@@ -745,7 +746,7 @@ int x264_ratecontrol_new( x264_t *h )
 
     x264_emms();
 
-    CHECKED_MALLOCZERO( h->rc, h->param.i_threads * sizeof(x264_ratecontrol_t) );
+    CHECKED_MALLOCZERO( h->rc, X264_THREAD_CONTEXTS(h) * sizeof(x264_ratecontrol_t) );
     rc = h->rc;
 
     rc->b_abr = h->param.rc.i_rc_method != X264_RC_CQP && !h->param.rc.b_stat_read;
@@ -1166,7 +1167,7 @@ parse_error:
             return -1;
         }
 
-        p = x264_param2string( &h->param, 1 );
+        p = x264_param2string( &h->param, 1, 0 );
         if( p )
             fprintf( rc->p_stat_file_out, "#options: %s\n", p );
         x264_free( p );
@@ -1197,7 +1198,7 @@ parse_error:
             return -1;
     }
 
-    for( int i = 0; i<h->param.i_threads; i++ )
+    for( int i = 0; i < X264_THREAD_CONTEXTS(h); i++ )
     {
         h->thread[i]->rc = rc+i;
         if( i )
@@ -1444,6 +1445,13 @@ void x264_ratecontrol_start( x264_t *h, int i_force_qp, int overhead )
         }
     }
 
+    if( h->b_fixed_window )
+    {
+        /* Slice threading is mutually exclusive with this mode. Reuse its
+         * per-context progress condition, reset before queuing the job. */
+        x264_threadslice_cond_broadcast( h, 0 );
+        memset( rc->frame_checkpoints, 0, sizeof(rc->frame_checkpoints) );
+    }
     if( rc->b_vbv )
     {
         memset( h->fdec->i_row_bits, 0, h->mb.i_mb_height * sizeof(int) );
@@ -1535,6 +1543,10 @@ static float predict_row_size( x264_t *h, int y, float qscale )
      * absolute SATD, and scaled bit cost of the colocated row in the previous frame */
     x264_ratecontrol_t *rc = h->rc;
     float pred_s = predict_size( &rc->row_pred[0], qscale, h->fdec->i_row_satd[y] );
+    /* The motion search has waited for this prefix of every reference.
+     * Rows beyond it may still be changing, so use only the SATD estimate. */
+    if( h->b_fixed_window && (y - h->mb.i_mb_y) * 16 > h->param.analyse.i_mv_range_thread )
+        return pred_s;
     if( h->sh.i_type == SLICE_TYPE_I || qscale >= h->fref[0][0]->f_row_qscale[y] )
     {
         if( h->sh.i_type == SLICE_TYPE_P
@@ -1650,7 +1662,8 @@ int x264_ratecontrol_mb( x264_t *h, int bits )
         float buffer_left_planned = rc->buffer_fill - rc->frame_size_planned;
         buffer_left_planned = X264_MAX( buffer_left_planned, 0.f );
         /* More threads means we have to be more cautious in letting ratecontrol use up extra bits. */
-        float rc_tol = buffer_left_planned / h->param.i_threads * rc->rate_tolerance;
+        int depth = h->b_fixed_window ? h->i_frame_window : h->param.i_threads;
+        float rc_tol = buffer_left_planned / depth * rc->rate_tolerance;
         float b1 = bits_so_far + predict_row_size_to_end( h, y, rc->qpm ) + size_of_other_slices;
         float trust_coeff = x264_clip3f( bits_so_far / slice_size_planned, 0.0, 1.0 );
 
@@ -1727,6 +1740,19 @@ int x264_ratecontrol_mb( x264_t *h, int bits )
         }
     }
 
+    /* Publish only accepted rows, never a row about to be re-encoded.
+     * Each checkpoint is immutable until this frame context is reused. */
+    if( h->b_fixed_window )
+    {
+        int first = y * X264_FRAME_WINDOW / h->mb.i_mb_height;
+        int last = (y + 1) * X264_FRAME_WINDOW / h->mb.i_mb_height;
+        if( last > first )
+        {
+            for( int i = first; i < last; i++ )
+                rc->frame_checkpoints[i] = rc->frame_size_estimated;
+            x264_threadslice_cond_broadcast( h, last );
+        }
+    }
     rc->qpa_rc_prev = rc->qpa_rc;
     rc->qpa_aq_prev = rc->qpa_aq;
 
@@ -1777,7 +1803,7 @@ int x264_ratecontrol_slice_type( x264_t *h, int frame_num )
             if( h->param.i_bframe_adaptive )
                 x264_log( h, X264_LOG_ERROR, "disabling adaptive B-frames\n" );
 
-            for( int i = 0; i < h->param.i_threads; i++ )
+            for( int i = 0; i < X264_THREAD_CONTEXTS(h); i++ )
             {
                 h->thread[i]->rc->b_abr = 0;
                 h->thread[i]->rc->b_2pass = 0;
@@ -2207,6 +2233,23 @@ void x264_hrd_fullness( x264_t *h )
 }
 
 // provisionally update VBV according to the planned size of all frames currently in progress
+/* Use progress at the same fraction of the frame for each coding-order
+ * distance, not whatever a worker happened to finish before this call. */
+static double in_flight_bits( x264_t *h, x264_t *t )
+{
+    float estimate;
+    if( h->b_fixed_window )
+    {
+        int age = h->i_frame - t->i_frame;
+        assert( age > 0 && age < X264_FRAME_WINDOW );
+        x264_threadslice_cond_wait( t, age );
+        estimate = t->rc->frame_checkpoints[age-1];
+    }
+    else
+        estimate = t->rc->frame_size_estimated;
+    return X264_MAX( t->rc->frame_size_planned, estimate );
+}
+
 static void update_vbv_plan( x264_t *h, int overhead )
 {
     x264_ratecontrol_t *rcc = h->rc;
@@ -2217,10 +2260,9 @@ static void update_vbv_plan( x264_t *h, int overhead )
         for( int i = 1; i < h->i_thread_frames; i++ )
         {
             x264_t *t = h->thread[ (j+i)%h->i_thread_frames ];
-            double bits = t->rc->frame_size_planned;
             if( !t->b_thread_active )
                 continue;
-            bits = X264_MAX(bits, t->rc->frame_size_estimated);
+            double bits = in_flight_bits( h, t );
             rcc->buffer_fill -= bits;
             rcc->buffer_fill = X264_MAX( rcc->buffer_fill, 0 );
             rcc->buffer_fill += t->rc->buffer_rate;
@@ -2464,10 +2506,9 @@ static float rate_estimate_qscale( x264_t *h )
             for( int i = 1; i < h->i_thread_frames; i++ )
             {
                 x264_t *t = h->thread[(j+i) % h->i_thread_frames];
-                double bits = t->rc->frame_size_planned;
                 if( !t->b_thread_active )
                     continue;
-                bits = X264_MAX(bits, t->rc->frame_size_estimated);
+                double bits = in_flight_bits( h, t );
                 predicted_bits += bits;
             }
         }

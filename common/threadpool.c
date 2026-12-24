@@ -77,10 +77,10 @@ static void *threadpool_thread( x264_threadpool_t *pool )
     return (void*)x264_stack_align( threadpool_thread_internal, pool );
 }
 
-int x264_threadpool_init( x264_threadpool_t **p_pool, int threads,
+int x264_threadpool_init( x264_threadpool_t **p_pool, int threads, int jobs,
                           void (*init_func)(void *), void *init_arg )
 {
-    if( threads <= 0 )
+    if( threads <= 0 || jobs < threads )
         return -1;
 
     if( x264_threading_init() < 0 )
@@ -96,12 +96,12 @@ int x264_threadpool_init( x264_threadpool_t **p_pool, int threads,
 
     CHECKED_MALLOC( pool->thread_handle, pool->threads * sizeof(x264_pthread_t) );
 
-    if( x264_sync_frame_list_init( &pool->uninit, pool->threads ) ||
-        x264_sync_frame_list_init( &pool->run, pool->threads ) ||
-        x264_sync_frame_list_init( &pool->done, pool->threads ) )
+    if( x264_sync_frame_list_init( &pool->uninit, jobs ) ||
+        x264_sync_frame_list_init( &pool->run, jobs ) ||
+        x264_sync_frame_list_init( &pool->done, jobs ) )
         goto fail;
 
-    for( int i = 0; i < pool->threads; i++ )
+    for( int i = 0; i < jobs; i++ )
     {
        x264_threadpool_job_t *job;
        CHECKED_MALLOC( job, sizeof(x264_threadpool_job_t) );

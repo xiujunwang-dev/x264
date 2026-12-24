@@ -30,7 +30,7 @@ typedef struct x264_threadpool_t x264_threadpool_t;
 
 #if HAVE_THREAD
 #define x264_threadpool_init x264_template(threadpool_init)
-int   x264_threadpool_init( x264_threadpool_t **p_pool, int threads,
+int   x264_threadpool_init( x264_threadpool_t **p_pool, int threads, int jobs,
                             void (*init_func)(void *), void *init_arg );
 #define x264_threadpool_run x264_template(threadpool_run)
 void  x264_threadpool_run( x264_threadpool_t *pool, void *(*func)(void *), void *arg );
@@ -39,7 +39,7 @@ void *x264_threadpool_wait( x264_threadpool_t *pool, void *arg );
 #define x264_threadpool_delete x264_template(threadpool_delete)
 void  x264_threadpool_delete( x264_threadpool_t *pool );
 #else
-#define x264_threadpool_init(p,t,f,a) -1
+#define x264_threadpool_init(p,t,j,f,a) -1
 #define x264_threadpool_run(p,f,a)
 #define x264_threadpool_wait(p,a)     NULL
 #define x264_threadpool_delete(p)
