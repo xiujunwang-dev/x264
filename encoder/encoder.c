@@ -560,6 +560,9 @@ static int validate_parameters( x264_t *h, int b_open )
         h->param.vui.i_sar_height = 0;
     }
 
+    /* Preserve explicit slice/callback modes even if thread validation
+     * below reduces the number of workers or disables the callback. */
+    int allow_frame_window = !h->param.b_sliced_threads && !h->param.nalu_process;
     if( h->param.i_threads == X264_THREADS_AUTO )
     {
         h->param.i_threads = x264_cpu_num_processors() * (h->param.b_sliced_threads?2:3)/2;
@@ -582,11 +585,9 @@ static int validate_parameters( x264_t *h, int b_open )
     }
     h->param.i_threads = x264_clip3( h->param.i_threads, 1, X264_THREAD_MAX );
     if( h->param.i_threads == 1 )
-    {
         h->param.b_sliced_threads = 0;
-        h->param.i_lookahead_threads = 1;
-    }
-    h->i_thread_frames = h->param.b_sliced_threads ? 1 : h->param.i_threads;
+    if( b_open )
+        h->i_thread_frames = h->param.b_sliced_threads ? 1 : h->param.i_threads;
     if( h->i_thread_frames > 1 )
         h->param.nalu_process = NULL;
 
@@ -1075,15 +1076,6 @@ static int validate_parameters( x264_t *h, int b_open )
     }
     if( b_open && h->param.rc.b_stat_read )
         h->param.rc.i_lookahead = 0;
-#if HAVE_THREAD
-    if( h->param.i_sync_lookahead < 0 )
-        h->param.i_sync_lookahead = h->param.i_bframe + 1;
-    h->param.i_sync_lookahead = X264_MIN( h->param.i_sync_lookahead, X264_LOOKAHEAD_MAX );
-    if( h->param.rc.b_stat_read || h->i_thread_frames == 1 )
-        h->param.i_sync_lookahead = 0;
-#else
-    h->param.i_sync_lookahead = 0;
-#endif
 
     h->param.i_deblocking_filter_alphac0 = x264_clip3( h->param.i_deblocking_filter_alphac0, -6, 6 );
     h->param.i_deblocking_filter_beta    = x264_clip3( h->param.i_deblocking_filter_beta, -6, 6 );
@@ -1212,9 +1204,45 @@ static int validate_parameters( x264_t *h, int b_open )
 
     h->param.analyse.i_weighted_pred = x264_clip3( h->param.analyse.i_weighted_pred, X264_WEIGHTP_NONE, X264_WEIGHTP_SMART );
 
-    if( h->param.i_lookahead_threads == X264_THREADS_AUTO )
+    /* Select the ring once, after subme and VBV validation. Reconfiguration
+     * must never resize an active pool. Keep the worker count in i_threads. */
+    if( b_open )
     {
-        if( h->param.b_sliced_threads )
+        h->b_fixed_window = HAVE_THREAD && allow_frame_window && h->param.b_deterministic
+                         && !PARAM_INTERLACED && !h->param.i_avcintra_class
+                         && h->param.analyse.i_subpel_refine >= 10 && h->param.rc.i_rc_method == X264_RC_CRF
+                         && h->param.rc.i_vbv_buffer_size && !h->param.rc.b_stat_read && !h->param.rc.b_stat_write;
+        if( h->b_fixed_window )
+        {
+            h->i_thread_frames = X264_FRAME_WINDOW;
+            /* More workers than outstanding jobs cannot add parallelism. */
+            int requested = h->param.i_threads;
+            h->param.i_threads = X264_MIN( requested, h->i_thread_frames );
+            x264_log( h, X264_LOG_DEBUG, "frame workers=%d window=%d startup=%d requested=%d\n",
+                      h->param.i_threads, h->i_thread_frames, X264_FRAME_WARMUP, requested );
+        }
+        h->i_frame_window = h->b_fixed_window ? X264_FRAME_WARMUP : h->i_thread_frames;
+    }
+
+#if HAVE_THREAD
+    if( h->param.i_sync_lookahead < 0 )
+        h->param.i_sync_lookahead = h->b_fixed_window ? 0 : h->param.i_bframe + 1;
+    h->param.i_sync_lookahead = X264_MIN( h->param.i_sync_lookahead, X264_LOOKAHEAD_MAX );
+    if( h->param.rc.b_stat_read || h->i_thread_frames == 1 )
+        h->param.i_sync_lookahead = 0;
+#else
+    h->param.i_sync_lookahead = 0;
+#endif
+
+    /* Default to synchronous, single-partition lookahead for every worker
+     * budget, including in-line encoding. Honor explicit lookahead settings. */
+    if( !h->b_fixed_window && h->param.i_threads == 1 )
+        h->param.i_lookahead_threads = 1;
+    else if( h->param.i_lookahead_threads == X264_THREADS_AUTO )
+    {
+        if( h->b_fixed_window )
+            h->param.i_lookahead_threads = 1;
+        else if( h->param.b_sliced_threads )
             h->param.i_lookahead_threads = h->param.i_threads;
         else
         {
@@ -1264,11 +1292,9 @@ static int validate_parameters( x264_t *h, int b_open )
         int r2;
         if( r <= 0 )
         {
-            // half of the available space is reserved and divided evenly among the threads,
-            // the rest is allocated to whichever thread is far enough ahead to use it.
-            // reserving more space increases quality for some videos, but costs more time
-            // in thread synchronization.
-            int max_range = (h->param.i_height + X264_THREAD_HEIGHT) / h->i_thread_frames - X264_THREAD_HEIGHT;
+            /* Reserve the same vertical search range during startup and steady state. */
+            int frames = h->b_fixed_window ? X264_FRAME_WARMUP : h->i_thread_frames;
+            int max_range = (h->param.i_height + X264_THREAD_HEIGHT) / frames - X264_THREAD_HEIGHT;
             r = max_range / 2;
         }
         r = X264_MAX( r, h->param.analyse.i_me_range );
@@ -1657,10 +1683,12 @@ x264_t *x264_encoder_open( x264_param_t *param )
     CHECKED_MALLOC( h->reconfig_h, sizeof(x264_t) );
 
     if( h->param.i_threads > 1 &&
-        x264_threadpool_init( &h->threadpool, h->param.i_threads, (void*)encoder_thread_init, h ) )
+        x264_threadpool_init( &h->threadpool, h->param.i_threads, X264_THREAD_CONTEXTS(h),
+                              (void*)encoder_thread_init, h ) )
         goto fail;
     if( h->param.i_lookahead_threads > 1 &&
-        x264_threadpool_init( &h->lookaheadpool, h->param.i_lookahead_threads, NULL, NULL ) )
+        x264_threadpool_init( &h->lookaheadpool, h->param.i_lookahead_threads,
+                              h->param.i_lookahead_threads, NULL, NULL ) )
         goto fail;
 
 #if HAVE_OPENCL
@@ -1676,7 +1704,7 @@ x264_t *x264_encoder_open( x264_param_t *param )
 #endif
 
     h->thread[0] = h;
-    for( int i = 1; i < h->param.i_threads + !!h->param.i_sync_lookahead; i++ )
+    for( int i = 1; i < X264_THREAD_CONTEXTS(h) + !!h->param.i_sync_lookahead; i++ )
         CHECKED_MALLOC( h->thread[i], sizeof(x264_t) );
     if( h->param.i_lookahead_threads > 1 )
         for( int i = 0; i < h->param.i_lookahead_threads; i++ )
@@ -1686,7 +1714,7 @@ x264_t *x264_encoder_open( x264_param_t *param )
         }
     *h->reconfig_h = *h;
 
-    for( int i = 0; i < h->param.i_threads; i++ )
+    for( int i = 0; i < X264_THREAD_CONTEXTS(h); i++ )
     {
         int init_nal_count = h->param.i_slice_count + 3;
         int allocate_threadlocal_data = !h->param.b_sliced_threads || !i;
@@ -1724,7 +1752,7 @@ x264_t *x264_encoder_open( x264_param_t *param )
     if( x264_lookahead_init( h, i_slicetype_length ) )
         goto fail;
 
-    for( int i = 0; i < h->param.i_threads; i++ )
+    for( int i = 0; i < X264_THREAD_CONTEXTS(h); i++ )
         if( x264_macroblock_thread_allocate( h->thread[i], 0 ) < 0 )
             goto fail;
 
@@ -2159,7 +2187,7 @@ static void weighted_pred_init( x264_t *h )
                     {
                         h->fenc->weighted[j] = h->mb.p_weight_buf[buffer_next++] + h->fenc->i_stride[0] * i_padv + PADH;
                         //scale full resolution frame
-                        if( h->param.i_threads == 1 )
+                        if( X264_THREAD_CONTEXTS(h) == 1 )
                         {
                             pixel *src = h->fref[0][j]->filtered[0][0] - h->fref[0][j]->i_stride[0]*i_padv - PADH;
                             pixel *dst = h->fenc->weighted[j] - h->fenc->i_stride[0]*i_padv - PADH;
@@ -3121,9 +3149,13 @@ static void *slices_write( x264_t *h )
             h->sh.i_first_mb -= h->mb.i_mb_stride;
     }
 
+    if( h->b_fixed_window )
+        x264_threadslice_cond_broadcast( h, X264_FRAME_WINDOW );
     return (void *)0;
 
 fail:
+    if( h->b_fixed_window )
+        x264_threadslice_cond_broadcast( h, X264_FRAME_WINDOW );
     /* Tell other threads we're done, so they wouldn't wait for it */
     if( h->param.b_sliced_threads )
         x264_threadslice_cond_broadcast( h, 2 );
@@ -3251,11 +3283,24 @@ int     x264_encoder_encode( x264_t *h,
     if( h->i_thread_frames > 1 )
     {
         thread_prev    = h->thread[ h->i_thread_phase ];
-        h->i_thread_phase = (h->i_thread_phase + 1) % h->i_thread_frames;
+        int window = thread_prev->i_frame_window;
+        /* Train VBV and auto-direct on a short pipeline before filling the
+         * full window. Expand only at wrap, when slot zero has been retired.
+         * Newly inserted slots are empty and must not overwrite its end state. */
+        if( window < h->i_thread_frames && h->i_thread_phase == window - 1 &&
+            thread_prev->i_frame >= 2 * window - 1 )
+        {
+            window = h->i_thread_frames;
+            x264_log( h, X264_LOG_DEBUG, "frame window expanded to %d at coded frame %d\n",
+                      window, thread_prev->i_frame + 1 );
+        }
+        h->i_thread_phase = (h->i_thread_phase + 1) % window;
         thread_current = h->thread[ h->i_thread_phase ];
-        thread_oldest  = h->thread[ (h->i_thread_phase + 1) % h->i_thread_frames ];
+        thread_oldest  = h->thread[ (h->i_thread_phase + 1) % window ];
         thread_sync_context( thread_current, thread_prev );
-        x264_thread_sync_ratecontrol( thread_current, thread_prev, thread_oldest );
+        thread_current->i_frame_window = window;
+        x264_t *next = h->b_fixed_window && !thread_oldest->b_thread_active ? thread_current : thread_oldest;
+        x264_thread_sync_ratecontrol( thread_current, thread_prev, next );
         h = thread_current;
     }
     else
@@ -3781,7 +3826,12 @@ int     x264_encoder_encode( x264_t *h,
     h->i_threadslice_end = h->mb.i_mb_height;
     if( h->i_thread_frames > 1 )
     {
-        x264_threadpool_run( h->threadpool, (void*)slices_write, h );
+        /* A single worker runs inline, but the frame stays in flight until
+         * the same retirement point as a queued frame. */
+        if( h->param.i_threads > 1 )
+            x264_threadpool_run( h->threadpool, (void*)slices_write, h );
+        else if( (intptr_t)slices_write( h ) )
+            return -1;
         h->b_thread_active = 1;
     }
     else if( h->param.b_sliced_threads )
@@ -3805,7 +3855,7 @@ static int encoder_frame_end( x264_t *h, x264_t *thread_current,
     if( !h->param.b_sliced_threads && h->b_thread_active )
     {
         h->b_thread_active = 0;
-        if( (intptr_t)x264_threadpool_wait( h->threadpool, h ) )
+        if( h->param.i_threads > 1 && (intptr_t)x264_threadpool_wait( h->threadpool, h ) )
             return -1;
     }
     if( !h->out.i_nal )
@@ -4120,7 +4170,7 @@ void    x264_encoder_close  ( x264_t *h )
         x264_t *thread_prev = h->thread[h->i_thread_phase];
         x264_thread_sync_ratecontrol( h, thread_prev, h );
         x264_thread_sync_ratecontrol( thread_prev, thread_prev, h );
-        h->i_frame = thread_prev->i_frame + 1 - h->i_thread_frames;
+        h->i_frame = thread_prev->i_frame + 1 - thread_prev->i_frame_window;
     }
     h->i_frame++;
 
@@ -4437,7 +4487,7 @@ void    x264_encoder_close  ( x264_t *h )
         for( int i = 0; i < h->param.i_lookahead_threads; i++ )
             x264_free( h->lookahead_thread[i] );
 
-    for( int i = h->param.i_threads - 1; i >= 0; i-- )
+    for( int i = X264_THREAD_CONTEXTS(h) - 1; i >= 0; i-- )
     {
         x264_frame_t **frame;
 

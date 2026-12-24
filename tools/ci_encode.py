@@ -38,6 +38,34 @@ def verify(stream, fmt, recon=None, width=WIDTH, height=HEIGHT, frames=FRAMES):
     return decoded
 
 
+def test_frame_feedback(base, raw, fmt):
+    # Compare the entire Annex B stream, including the version SEI. A one-frame
+    # encode reaches the inline submission and retirement paths during flush.
+    opts = ['--preset', 'veryslow', '--subme', '10', '--me', 'umh', '--bframes', '8',
+            '--b-adapt', '2', '--direct', 'auto', '--aq-mode', '2', '--aq-strength', '0.8',
+            '--psy-rd', '1.0:0.15', '--crf', '30.8', '--vbv-maxrate', '2500',
+            '--vbv-bufsize', '5000']
+    for n in (1, 2, 3, 31, 32, 33, 34, FRAMES):
+        print(f'{fmt}: frame feedback, {n} frames', flush=True)
+        expected = None
+        workers = (1, 2, 3, 4, 8, 12, 16, 24, 31, 32, 33, 128, 'auto') if n == FRAMES else (1, 4)
+        for count in workers:
+            stream = Path('feedback.h264')
+            result = subprocess.run([*base, *opts, '--frames', str(n), '--threads', str(count),
+                                     '-o', stream, *raw], stderr=subprocess.PIPE, timeout=120)
+            if result.returncode or b'VBV underflow' in result.stderr:
+                raise ValueError(f'{fmt}: {count} workers, exit {result.returncode}: '
+                                 + result.stderr.decode(errors='replace'))
+            data = stream.read_bytes()
+            if expected is None:
+                if b' frame_window=32 ' not in data:
+                    raise ValueError('Fixed frame window not enabled')
+                verify(stream, fmt, frames=n)
+                expected = data
+            elif data != expected:
+                raise ValueError(f'{fmt}: {n} frames differ with {count} workers')
+
+
 def test_depth(build, depth, media, dump):
     for chroma in ('420', '422', '444'):
         fmt = f'yuv{chroma}p' + ('10le' if depth == 10 else '')
@@ -73,6 +101,7 @@ def test_depth(build, depth, media, dump):
                '--bframes', '3', '--keyint', '24', inputs=['input.y4m'], ext='mkv')
         encode('low-latency', '--preset', 'veryfast', '--tune', 'zerolatency',
                '--sliced-threads', '--no-cabac', '--no-8x8dct', '--crf', '24', threads=3)
+        test_frame_feedback(base, raw, fmt)
         encode('vbv', '--bitrate', '240', '--vbv-maxrate', '300', '--vbv-bufsize', '300',
                '--nal-hrd', 'vbr', '--aud')
         abr = ['--preset', 'medium', '--bitrate', '240']

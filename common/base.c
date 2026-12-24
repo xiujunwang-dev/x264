@@ -1350,7 +1350,7 @@ int x264_param_parse( x264_param_t *param, const char *name, const char *value )
 /****************************************************************************
  * x264_param2string:
  ****************************************************************************/
-char *x264_param2string( x264_param_t *p, int b_res )
+char *x264_param2string( x264_param_t *p, int b_res, int frame_window )
 {
     int len = 1000;
     char *buf, *s;
@@ -1389,7 +1389,12 @@ char *x264_param2string( x264_param_t *p, int b_res )
     s += sprintf( s, " deadzone=%d,%d", p->analyse.i_luma_deadzone[0], p->analyse.i_luma_deadzone[1] );
     s += sprintf( s, " fast_pskip=%d", p->analyse.b_fast_pskip );
     s += sprintf( s, " chroma_qp_offset=%d", p->analyse.i_chroma_qp_offset );
-    s += sprintf( s, " threads=%d", p->i_threads );
+    /* Worker count is execution metadata. Even an extra digit in this SEI
+     * would change the first frame's VBV overhead and subsequent decisions. */
+    if( frame_window )
+        s += sprintf( s, " frame_window=%d", frame_window );
+    else
+        s += sprintf( s, " threads=%d", p->i_threads );
     s += sprintf( s, " lookahead_threads=%d", p->i_lookahead_threads );
     s += sprintf( s, " sliced_threads=%d", p->b_sliced_threads );
     if( p->i_slice_count )

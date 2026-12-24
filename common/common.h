@@ -265,6 +265,16 @@ typedef struct
     int i_ssim_cnt;
 } x264_frame_stat_t;
 
+/* Frame scheduling window for deterministic progressive CRF+VBV. */
+#define X264_FRAME_WARMUP 1
+#ifndef X264_FRAME_WINDOW
+#define X264_FRAME_WINDOW 32
+#endif
+#if X264_FRAME_WINDOW < X264_FRAME_WARMUP || X264_FRAME_WINDOW > X264_THREAD_MAX
+#error Invalid frame scheduling window
+#endif
+#define X264_THREAD_CONTEXTS(h) ((h)->param.b_sliced_threads ? (h)->param.i_threads : (h)->i_thread_frames)
+
 struct x264_t
 {
     /* encoder parameters */
@@ -273,6 +283,8 @@ struct x264_t
     x264_t          *thread[X264_THREAD_MAX+1];
     x264_t          *lookahead_thread[X264_LOOKAHEAD_THREAD_MAX];
     int             b_thread_active;
+    int             b_fixed_window;
+    int             i_frame_window; /* active ring size at frame start */
     int             i_thread_phase; /* which thread to use for the next frame */
     int             i_thread_idx;   /* which thread this is */
     int             i_threadslice_start; /* first row in this thread slice */
