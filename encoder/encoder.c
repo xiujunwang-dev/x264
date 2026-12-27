@@ -3284,11 +3284,13 @@ int     x264_encoder_encode( x264_t *h,
     {
         thread_prev    = h->thread[ h->i_thread_phase ];
         int window = thread_prev->i_frame_window;
-        /* Train VBV and auto-direct on a short pipeline before filling the
-         * full window. Expand only at wrap, when slot zero has been retired.
-         * Newly inserted slots are empty and must not overwrite its end state. */
+        /* Retire the first B-frame before expanding so VBV and auto-direct
+         * can use its statistics. Bound startup to one B-frame group plus
+         * the two anchors, even if adaptive placement never selects a B.
+         * Expand only at wrap, when slot zero has been retired. */
         if( window < h->i_thread_frames && h->i_thread_phase == window - 1 &&
-            thread_prev->i_frame >= 2 * window - 1 )
+            thread_prev->i_frame >= 2 * window - 1 &&
+            ( thread_prev->stat.i_frame_count[SLICE_TYPE_B] || thread_prev->i_frame > h->param.i_bframe ) )
         {
             window = h->i_thread_frames;
             x264_log( h, X264_LOG_DEBUG, "frame window expanded to %d at coded frame %d\n",

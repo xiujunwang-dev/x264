@@ -268,7 +268,9 @@ typedef struct
 /* Frame scheduling window for deterministic progressive CRF+VBV. */
 #define X264_FRAME_WARMUP 1
 #ifndef X264_FRAME_WINDOW
-#define X264_FRAME_WINDOW 32
+/* Bound the delay of VBV and direct-mode feedback independently of the
+ * worker count. Larger windows also defer row predictor reuse. */
+#define X264_FRAME_WINDOW 8
 #endif
 #if X264_FRAME_WINDOW < X264_FRAME_WARMUP || X264_FRAME_WINDOW > X264_THREAD_MAX
 #error Invalid frame scheduling window
