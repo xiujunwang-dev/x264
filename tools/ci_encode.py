@@ -45,20 +45,24 @@ def test_frame_feedback(base, raw, fmt):
             '--b-adapt', '2', '--direct', 'auto', '--aq-mode', '2', '--aq-strength', '0.8',
             '--psy-rd', '1.0:0.15', '--crf', '30.8', '--vbv-maxrate', '2500',
             '--vbv-bufsize', '5000']
-    for n in (1, 2, 3, 31, 32, 33, 34, FRAMES):
+    for n in (1, 2, 3, 4, 7, 8, 9, 10, 11, 12, FRAMES):
         print(f'{fmt}: frame feedback, {n} frames', flush=True)
         expected = None
         workers = (1, 2, 3, 4, 8, 12, 16, 24, 31, 32, 33, 128, 'auto') if n == FRAMES else (1, 4)
         for count in workers:
             stream = Path('feedback.h264')
-            result = subprocess.run([*base, *opts, '--frames', str(n), '--threads', str(count),
+            # Force an initial B group to check the feedback point as well as determinism.
+            startup = ['--verbose', '--b-adapt', '0', '--scenecut', '0'] if n == 12 else []
+            result = subprocess.run([*base, *opts, *startup, '--frames', str(n), '--threads', str(count),
                                      '-o', stream, *raw], stderr=subprocess.PIPE, timeout=120)
             if result.returncode or b'VBV underflow' in result.stderr:
                 raise ValueError(f'{fmt}: {count} workers, exit {result.returncode}: '
                                  + result.stderr.decode(errors='replace'))
+            if startup and b'frame window expanded to 8 at coded frame 3\n' not in result.stderr.replace(b'\r', b''):
+                raise ValueError('Expected feedback from first B-frame before expansion')
             data = stream.read_bytes()
             if expected is None:
-                if b' frame_window=32 ' not in data:
+                if b' frame_window=8 ' not in data:
                     raise ValueError('Fixed frame window not enabled')
                 verify(stream, fmt, frames=n)
                 expected = data
